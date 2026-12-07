@@ -75,6 +75,9 @@ extern "C" {
 #define MP4_OBJECT_TYPE_AVC                                    0x21
 // H.265 (HEVC) video
 #define MP4_OBJECT_TYPE_HEVC                                   0x23
+// AV1 video. AV1 has no MPEG-4 systems object type; this user-private value
+// only tells the muxer to write an 'av01' sample entry with an 'av1C' box.
+#define MP4_OBJECT_TYPE_AV1                                    0xC1
 // http://www.mp4ra.org/object.html 0xC0-E0  && 0xE2 - 0xFE are specified as "user private"
 #define MP4_OBJECT_TYPE_USER_PRIVATE                           0xC0
 
@@ -1015,7 +1018,8 @@ int MP4E_set_dsi(MP4E_mux_t *mux, int track_id, const void *dsi, int bytes)
 {
     track_t* tr = ((track_t*)mux->tracks.data) + track_id;
     assert(tr->info.track_media_kind == e_audio ||
-           tr->info.track_media_kind == e_private);
+           tr->info.track_media_kind == e_private ||
+           (tr->info.track_media_kind == e_video && tr->info.object_type_indication == MP4_OBJECT_TYPE_AV1));
     if (tr->vsps.bytes)
         return MP4E_STATUS_ONLY_ONE_DSI_ALLOWED;   // only one DSI allowed
     return append_mem(&tr->vsps, dsi, bytes) ? MP4E_STATUS_OK : MP4E_STATUS_NO_MEMORY;
@@ -1644,13 +1648,16 @@ static int mp4e_flush_index(MP4E_mux_t *mux)
                             END_ATOM;
                         }
 
-                        if (tr->info.track_media_kind == e_video && (MP4_OBJECT_TYPE_AVC == tr->info.object_type_indication || MP4_OBJECT_TYPE_HEVC == tr->info.object_type_indication))
+                        if (tr->info.track_media_kind == e_video && (MP4_OBJECT_TYPE_AVC == tr->info.object_type_indication || MP4_OBJECT_TYPE_HEVC == tr->info.object_type_indication || MP4_OBJECT_TYPE_AV1 == tr->info.object_type_indication))
                         {
-                            int numOfSequenceParameterSets = items_count(&tr->vsps);
-                            int numOfPictureParameterSets  = items_count(&tr->vpps);
+                            int numOfSequenceParameterSets = MP4_OBJECT_TYPE_AV1 == tr->info.object_type_indication ? 0 : items_count(&tr->vsps);
+                            int numOfPictureParameterSets  = MP4_OBJECT_TYPE_AV1 == tr->info.object_type_indication ? 0 : items_count(&tr->vpps);
                             if (MP4_OBJECT_TYPE_AVC == tr->info.object_type_indication)
                             {
                                 ATOM(BOX_avc1);
+                            } else if (MP4_OBJECT_TYPE_AV1 == tr->info.object_type_indication)
+                            {
+                                ATOM(BOX_av01);
                             } else
                             {
                                 ATOM(BOX_hvc1);
@@ -1680,7 +1687,15 @@ static int mp4e_flush_index(MP4E_mux_t *mux)
                             WRITE_2(24); // depth
                             WRITE_2(-1); // pre_defined
 
-                            if (MP4_OBJECT_TYPE_AVC == tr->info.object_type_indication)
+                            if (MP4_OBJECT_TYPE_AV1 == tr->info.object_type_indication)
+                            {
+                                ATOM(BOX_av1C);
+                                // AV1CodecConfigurationRecord, stored by MP4E_set_dsi() after a two-byte size
+                                for (i = 2; i < tr->vsps.bytes; i++)
+                                {
+                                    WRITE_1(tr->vsps.data[i]);
+                                }
+                            } else if (MP4_OBJECT_TYPE_AVC == tr->info.object_type_indication)
                             {
                                 ATOM(BOX_avcC);
                                 // AVCDecoderConfigurationRecord 5.2.4.1.1
